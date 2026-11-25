@@ -188,6 +188,24 @@ describe('Proxy endpoint integration', () => {
     });
   });
 
+  it('should block legacy per-case caseworker access management before authentication and proxying', async () => {
+    const route = '/data/caseworkers/target-user/jurisdiction/TEST/case-types/TestCase/cases/123/users';
+    const aliases = [
+      route,
+      route.replace('/caseworkers/', '/caseworker%73/'),
+      route.replace('/caseworkers/', '/caseworkers;v=1/')
+    ];
+    const methods = ['get', 'post', 'delete'];
+
+    for (const path of aliases) {
+      for (const method of methods) {
+        await request(appUrl)[method](path).expect(404);
+      }
+    }
+
+    expect(downstreamRequests).to.be.empty;
+  });
+
   it('should return an address lookup response through /addresses', async () => {
     const userToken = 'Bearer endpoint-test-user-token-addresses-success';
     const addresses = [{

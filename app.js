@@ -20,6 +20,7 @@ const oauth2Route = require('./app/oauth2/oauth2-route').oauth2Route;
 const logoutRoute = require('./app/oauth2/logout-route').logoutRoute;
 const noCache = require('nocache');
 const noSniff = require('dont-sniff-mimetype');
+const blockLegacyCaseAccessRoutes = require('./app/security/legacy-case-access-route-blocker');
 
 let app = express();
 const appHealth = express();
@@ -68,6 +69,7 @@ app.use(noSniff());
 app.use(hstsHandler);
 app.use(corsHandler);
 app.use(handleTiming);
+app.use(blockLegacyCaseAccessRoutes);
 
 app.get('/oauth2', oauth2Route);
 
