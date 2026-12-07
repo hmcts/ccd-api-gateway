@@ -1,4 +1,4 @@
-const LEGACY_CASE_ACCESS_ROUTE = /^\/(?:data\/)?caseworkers\/[^/]+\/jurisdiction\/[^/]+\/case-types\/[^/]+\/cases\/[^/]+\/users(?:\/|$)/i;
+const LEGACY_CASE_ACCESS_ROUTE = /^\/(?:data\/)?caseworkers\/[^/]+\/jurisdictions?\/[^/]+\/case-types\/[^/]+\/cases\/[^/]+\/users(?:\/|$)/i;
 
 const getRawPath = request => {
   const url = request.originalUrl || request.url || '';

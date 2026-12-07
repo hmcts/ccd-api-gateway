@@ -206,6 +206,29 @@ describe('Proxy endpoint integration', () => {
     expect(downstreamRequests).to.be.empty;
   });
 
+  it('should proxy ordinary authenticated case access through /data', async () => {
+    const userToken = 'Bearer endpoint-test-user-token-case-access';
+    const casePath = '/data/caseworkers/:uid/jurisdiction/TEST/case-types/TestCase/cases/123';
+    nockUserDetails(userToken);
+
+    const response = await request(appUrl)
+      .get(casePath)
+      .set('Authorization', userToken)
+      .expect(200);
+
+    expect(response.body).to.eql({
+      downstreamPath: '/caseworkers/endpoint-test-user/jurisdiction/TEST/case-types/TestCase/cases/123',
+      proxied: true
+    });
+    expect(downstreamRequests).to.have.length(1);
+    expect(downstreamRequests[0].headers).to.include({
+      authorization: userToken,
+      serviceauthorization: SERVICE_TOKEN,
+      'user-id': 'endpoint-test-user',
+      'user-roles': 'caseworker-test'
+    });
+  });
+
   it('should return an address lookup response through /addresses', async () => {
     const userToken = 'Bearer endpoint-test-user-token-addresses-success';
     const addresses = [{
