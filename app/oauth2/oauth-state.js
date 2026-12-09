@@ -1,58 +1,39 @@
-const { randomBytes } = require('crypto');
-const NodeCache = require('node-cache');
+const { createHash, randomBytes } = require('node:crypto');
+const { createOAuthStateStore } = require('./oauth-state-store');
 
 const OAUTH_STATE_COOKIE_PREFIX = 'oauth2State';
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+const STATE_FORMAT = /^[a-f0-9]{64}$/;
 
-// Only transactions issued by this process are accepted. A restart fails closed;
-// multiple instances require affinity or a shared store with atomic consumption.
-const pendingStates = new NodeCache({
-  stdTTL: OAUTH_STATE_TTL_MS / 1000,
-  checkperiod: 60,
-  maxKeys: 10000,
-  useClones: false
-});
-
-const generateOAuthState = () => randomBytes(32).toString('hex');
+const store = createOAuthStateStore();
+const hash = value => createHash('sha256').update(value).digest('hex');
 const getOAuthStateCookieName = state => `${OAUTH_STATE_COOKIE_PREFIX}_${state}`;
 
-const setOAuthState = req => {
-  const now = Date.now();
-  if (!req.cookies) {
-    req.cookies = {};
-  }
-
-  // The gateway has no session middleware. A separate browser-binding cookie
-  // per transaction also preserves simultaneous logins in a fresh browser.
-  const sessionId = generateOAuthState();
-  const state = generateOAuthState();
-  pendingStates.set(state, { sessionId, expiresAt: now + OAUTH_STATE_TTL_MS });
-  req.cookies[getOAuthStateCookieName(state)] = sessionId;
-
-  return state;
+const setOAuthState = async req => {
+  // Each login gets its own browser binding, including concurrent first visits.
+  const state = randomBytes(32).toString('hex');
+  const binding = randomBytes(32).toString('hex');
+  const result = await store.issue(hash(state + binding), hash(req.ip), OAUTH_STATE_TTL_MS);
+  return { state, binding, result };
 };
 
-const consumeOAuthState = (req, state) => {
-  if (typeof state !== 'string' || !state) {
+const consumeOAuthState = async (req, state) => {
+  if (typeof state !== 'string' || !STATE_FORMAT.test(state)) {
     return false;
   }
 
-  const transaction = pendingStates.get(state);
-  if (!transaction || transaction.sessionId !== (req.cookies && req.cookies[getOAuthStateCookieName(state)])) {
+  const binding = req.cookies && req.cookies[getOAuthStateCookieName(state)];
+  if (typeof binding !== 'string' || !STATE_FORMAT.test(binding)) {
     return false;
   }
 
-  // Consume synchronously before the token exchange, even if the exchange fails.
-  // Replaying an earlier browser cookie cannot restore this transaction.
-  pendingStates.del(state);
-
-  return transaction.expiresAt > Date.now();
+  // Only the browser with the matching binding can consume this transaction.
+  return store.consume(hash(state + binding));
 };
 
 module.exports = {
   OAUTH_STATE_COOKIE_PREFIX,
   OAUTH_STATE_TTL_MS,
-  generateOAuthState,
   getOAuthStateCookieName,
   setOAuthState,
   consumeOAuthState

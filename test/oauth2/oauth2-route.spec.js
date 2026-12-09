@@ -37,11 +37,8 @@ describe('oauth2Route', () => {
     oauthState = {
       getOAuthStateCookieName,
       OAUTH_STATE_TTL_MS,
-      setOAuthState: sinon.stub().callsFake(req => {
-        req.cookies[STATE_COOKIE] = BINDING;
-        return STATE;
-      }),
-      consumeOAuthState: sinon.stub().callsFake((req, state) =>
+      setOAuthState: sinon.stub().resolves({ state: STATE, binding: BINDING, result: 0 }),
+      consumeOAuthState: sinon.stub().callsFake(async (req, state) =>
         state === STATE && req.cookies && req.cookies[STATE_COOKIE] === BINDING)
     };
     responseFromPromiseMock = {
@@ -71,11 +68,11 @@ describe('oauth2Route', () => {
     oauth2StateRoute = oauth2Module.oauth2StateRoute;
   });
 
-  it('should issue an oauth2 state cookie and return the state', () => {
+  it('should issue an oauth2 state cookie and return the state', async () => {
 
     config.get.withArgs('security.secure_auth_cookie_enabled').returns(true);
 
-    oauth2StateRoute(request, response);
+    await oauth2StateRoute(request, response, next);
 
     assert.calledWith(response.cookie, STATE_COOKIE, BINDING,
       { maxAge: OAUTH_STATE_TTL_MS, httpOnly: true, sameSite: 'lax', secure: true });
@@ -83,11 +80,11 @@ describe('oauth2Route', () => {
     assert.calledWith(response.json, { state: STATE });
   });
 
-  it('should issue an oauth2 state cookie with the "secure" flag disabled', () => {
+  it('should issue an oauth2 state cookie with the "secure" flag disabled', async () => {
 
     config.get.withArgs('security.secure_auth_cookie_enabled').returns(false);
 
-    oauth2StateRoute(request, response);
+    await oauth2StateRoute(request, response, next);
 
     assert.calledWith(response.cookie, STATE_COOKIE, BINDING,
       { maxAge: OAUTH_STATE_TTL_MS, httpOnly: true, sameSite: 'lax', secure: false });
@@ -190,11 +187,11 @@ describe('oauth2Route', () => {
     oauth2Route(request, response, next);
   });
 
-  it('should reject the callback when the oauth2 state is missing', () => {
+  it('should reject the callback when the oauth2 state is missing', async () => {
 
     request.query = {};
 
-    oauth2Route(request, response, next);
+    await oauth2Route(request, response, next);
 
     assert.notCalled(accessTokenRequest);
     assert.notCalled(response.clearCookie);
@@ -205,11 +202,11 @@ describe('oauth2Route', () => {
     });
   });
 
-  it('should reject the callback when the oauth2 state does not match the cookie', () => {
+  it('should reject the callback when the oauth2 state does not match the cookie', async () => {
 
     request.query.state = 'different-state';
 
-    oauth2Route(request, response, next);
+    await oauth2Route(request, response, next);
 
     assert.notCalled(accessTokenRequest);
     assert.notCalled(response.clearCookie);
@@ -220,11 +217,11 @@ describe('oauth2Route', () => {
     });
   });
 
-  it('should reject the callback when the oauth2 state cookie is missing', () => {
+  it('should reject the callback when the oauth2 state cookie is missing', async () => {
 
     request.cookies = {};
 
-    oauth2Route(request, response, next);
+    await oauth2Route(request, response, next);
 
     assert.notCalled(accessTokenRequest);
     assert.notCalled(response.clearCookie);
@@ -235,11 +232,11 @@ describe('oauth2Route', () => {
     });
   });
 
-  it('should reject the callback when query is missing from the request', () => {
+  it('should reject the callback when query is missing from the request', async () => {
 
     request.query = undefined;
 
-    oauth2Route(request, response, next);
+    await oauth2Route(request, response, next);
 
     assert.notCalled(accessTokenRequest);
     assert.notCalled(response.clearCookie);
@@ -250,11 +247,11 @@ describe('oauth2Route', () => {
     });
   });
 
-  it('should reject the callback when cookies are missing from the request', () => {
+  it('should reject the callback when cookies are missing from the request', async () => {
 
     request.cookies = undefined;
 
-    oauth2Route(request, response, next);
+    await oauth2Route(request, response, next);
 
     assert.notCalled(accessTokenRequest);
     assert.notCalled(response.clearCookie);
@@ -265,11 +262,48 @@ describe('oauth2Route', () => {
     });
   });
 
-  it('should reject expired, consumed or unknown transactions before token exchange', () => {
-    oauthState.consumeOAuthState.returns(false);
-    oauth2Route(request, response, next);
+  it('should reject expired, consumed or unknown transactions before token exchange', async () => {
+    oauthState.consumeOAuthState.resolves(false);
+    await oauth2Route(request, response, next);
     assert.calledWithExactly(oauthState.consumeOAuthState, request, STATE);
     assert.calledWithMatch(next, { status: 400, error: 'Invalid OAuth2 state' });
+    assert.notCalled(accessTokenRequest);
+    assert.notCalled(response.clearCookie);
+  });
+
+  it('should return 429 with a retry interval when state issuance is rate limited', async () => {
+    oauthState.setOAuthState.resolves({ result: 2050 });
+    await oauth2StateRoute(request, response, next);
+
+    assert.calledWithExactly(response.set, 'Retry-After', '3');
+    assert.calledWithMatch(next, { status: 429 });
+    assert.notCalled(response.cookie);
+  });
+
+  it('should return 503 with a retry interval when state storage is at capacity', async () => {
+    oauthState.setOAuthState.resolves({ result: -1 });
+    await oauth2StateRoute(request, response, next);
+
+    assert.calledWithExactly(response.set, 'Retry-After', '5');
+    assert.calledWithMatch(next, { status: 503 });
+    assert.notCalled(response.cookie);
+  });
+
+  it('should return 503 when state issuance fails', async () => {
+    const error = new Error('Redis unavailable');
+    oauthState.setOAuthState.rejects(error);
+    await oauth2StateRoute(request, response, next);
+
+    assert.calledWithMatch(next, { status: 503, cause: error });
+    assert.notCalled(response.cookie);
+  });
+
+  it('should return 503 without exchanging the code when state consumption fails', async () => {
+    const error = new Error('Redis unavailable');
+    oauthState.consumeOAuthState.rejects(error);
+    await oauth2Route(request, response, next);
+
+    assert.calledWithMatch(next, { status: 503, cause: error });
     assert.notCalled(accessTokenRequest);
     assert.notCalled(response.clearCookie);
   });

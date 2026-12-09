@@ -1,6 +1,9 @@
 const chai = require('chai');
 const expect = chai.expect;
+const config = require('config');
+const { randomUUID } = require('node:crypto');
 const http = require('http');
+const Redis = require('ioredis');
 const nock = require('nock');
 const proxyquire = require('proxyquire');
 const request = require('supertest');
@@ -12,18 +15,37 @@ const ACCESS_TOKEN = 'endpoint-test-access-token';
 const AUTH_CODE = 'endpoint-test-code';
 const REDIRECT_URI = 'https://gateway.test/oauth2redirect';
 
-describe('OAuth and logout endpoint integration', () => {
-  let app;
-  let server;
+async function startGateway(store) {
+  const oauthState = proxyquire('../../app/oauth2/oauth-state', {
+    './oauth-state-store': { createOAuthStateStore: () => store }
+  });
+  const oauthRoutes = proxyquire('../../app/oauth2/oauth2-route', { './oauth-state': oauthState });
+  const app = proxyquire('../../app.js', {
+    './app/oauth2/oauth2-route': oauthRoutes,
+    './app/user/auth-checker-user-only-filter': {
+      authCheckerUserOnlyFilter: (req, res, next) => next()
+    }
+  });
+  const server = http.createServer(app);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return { app, server };
+}
 
-  before(done => {
-    app = proxyquire('../../app.js', {
-      './app/user/auth-checker-user-only-filter': {
-        authCheckerUserOnlyFilter: (req, res, next) => next()
+describe('OAuth and logout endpoint integration', () => {
+  let server;
+  before(async () => {
+    const entries = new Map();
+    ({ server } = await startGateway({
+      issue: async (member, client, ttl) => {
+        entries.set(member, Date.now() + ttl);
+        return 0;
+      },
+      consume: async member => {
+        const expires = entries.get(member);
+        entries.delete(member);
+        return expires > Date.now();
       }
-    });
-    server = http.createServer(app);
-    server.listen(0, '127.0.0.1', done);
+    }));
   });
 
   after(done => server.close(done));
@@ -198,5 +220,112 @@ describe('OAuth and logout endpoint integration', () => {
       status: 400,
       message: 'No auth token to log out'
     });
+  });
+});
+
+describe('OAuth state with shared Redis', function () {
+  const redisPort = Number(process.env.OAUTH_STATE_TEST_REDIS_PORT);
+  const clients = [];
+  const servers = [];
+  let activeKey;
+
+  before(function () {
+    if (!redisPort) this.skip();
+  });
+
+  beforeEach(async () => {
+    const namespace = randomUUID();
+    activeKey = `{ccd-api-gateway:${namespace}:oauth-state}:pending`;
+    const settings = {
+      'redis.namespace': namespace,
+      'idam.oauth2.state.max_pending': 3,
+      'idam.oauth2.state.requests_per_minute': 2
+    };
+    const { createOAuthStateStore } = proxyquire('../../app/oauth2/oauth-state-store', {
+      config: { get: key => Object.hasOwn(settings, key) ? settings[key] : config.get(key) }
+    });
+
+    for (let index = 0; index < 2; index += 1) {
+      const redis = new Redis({ port: redisPort, maxRetriesPerRequest: 0 });
+      clients.push(redis);
+      const { app, server } = await startGateway(createOAuthStateStore(redis));
+      app.set('trust proxy', 1);
+      servers.push(server);
+    }
+  });
+
+  afterEach(async () => {
+    for (const client of clients.splice(0)) client.disconnect();
+    await Promise.all(servers.splice(0).map(server => new Promise(resolve => server.close(resolve))));
+    const pendingMocks = nock.pendingMocks();
+    nock.cleanAll();
+    expect(pendingMocks).to.be.empty;
+  });
+
+  const issue = (server, clientIp = '192.0.2.1') =>
+    request(server).get('/oauth2/state').set('X-Forwarded-For', clientIp);
+  const callback = (server, issued) => request(server).get('/oauth2')
+    .set('Cookie', issued.headers['set-cookie'][0].split(';')[0])
+    .query({ state: issued.body.state, code: AUTH_CODE, redirect_uri: REDIRECT_URI });
+  const allowTokenExchange = () => nock(IDAM_URL).post('/o/token').query(true)
+    .reply(200, { access_token: ACCESS_TOKEN, expires_in: 3600 });
+
+  it('should consume state issued by a different gateway instance', async () => {
+    const [first, second] = servers;
+    const issued = await issue(first).expect(200);
+
+    allowTokenExchange();
+    await callback(second, issued).expect(204);
+    await callback(first, issued).expect(400);
+  });
+
+  it('should let only one instance consume a transaction during concurrent callbacks', async () => {
+    const issued = await issue(servers[0]).expect(200);
+
+    allowTokenExchange();
+    const outcomes = await Promise.all(servers.map(server => callback(server, issued)));
+    expect(outcomes.map(response => response.status).sort()).to.deep.equal([204, 400]);
+  });
+
+  it('should enforce a shared client limit and leave other clients and callbacks usable', async () => {
+    const [first, second] = servers;
+    const issued = await issue(first).expect(200);
+    await issue(second).expect(200);
+    const limited = await issue(second).expect(429);
+
+    expect(Number(limited.headers['retry-after'])).to.be.within(1, 60);
+    expect(limited.headers).not.to.have.property('set-cookie');
+    await issue(second, '192.0.2.2').expect(200);
+    allowTokenExchange();
+    await callback(second, issued).expect(204);
+  });
+
+  it('should reject new requests at shared capacity and accept them after a callback frees space', async () => {
+    const [first, second] = servers;
+    const issued = await issue(first).expect(200);
+    await issue(first, '192.0.2.2').expect(200);
+    await issue(second, '192.0.2.3').expect(200);
+
+    const full = await issue(second, '192.0.2.4').expect(503).expect('Retry-After', '5');
+    expect(full.headers).not.to.have.property('set-cookie');
+    allowTokenExchange();
+    await callback(second, issued).expect(204);
+    await issue(second, '192.0.2.4').expect(200);
+  });
+
+  it('should reclaim expired capacity and reject expired callbacks using Redis time', async () => {
+    const [first, second] = servers;
+    const expired = await issue(first).expect(200);
+    const [member, score] = await clients[0].zrange(activeKey, 0, -1, 'WITHSCORES');
+    expect(Number(score) - Date.now()).to.be.within(OAUTH_STATE_TTL_MS - 5000, OAUTH_STATE_TTL_MS + 5000);
+    await clients[0].zadd(activeKey, 0, member);
+    await callback(second, expired).expect(400);
+
+    await issue(second).expect(200);
+    const [abandoned] = await clients[0].zrange(activeKey, 0, -1);
+    await clients[0].zadd(activeKey, 0, abandoned);
+    await issue(first, '192.0.2.2').expect(200);
+    await issue(second, '192.0.2.3').expect(200);
+    await issue(second, '192.0.2.4').expect(200);
   });
 });

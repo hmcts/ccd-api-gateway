@@ -25,6 +25,7 @@ const noCache = require('nocache');
 const noSniff = require('dont-sniff-mimetype');
 
 let app = express();
+app.set('trust proxy', config.get('idam.oauth2.state.trusted_proxy_hops'));
 const appHealth = express();
 const logger = Logger.getLogger('app');
 
