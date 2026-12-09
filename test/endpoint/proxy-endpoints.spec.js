@@ -193,8 +193,17 @@ describe('Proxy endpoint integration', () => {
     const aliases = [
       route,
       route.replace('/caseworkers/', '/caseworker%73/'),
-      route.replace('/caseworkers/', '/caseworkers;v=1/')
+      route.replace('/caseworkers/', '/caseworkers;v=1/'),
+      route.replace('/jurisdiction/', '/jurisdiction%73/'),
+      route.replace('/case-types/', '/case%2Dtypes/'),
+      route.replace('/cases/', '/case%73/'),
+      route.replace('/users', '/user%73'),
+      route.replace('/data/', '/data%2F'),
+      route.replace('/caseworkers/', '/caseworkers%2F')
     ];
+    aliases.push(...aliases
+      .filter(path => path.startsWith('/data/'))
+      .map(path => path.replace('/data', '')));
     const methods = ['get', 'post', 'delete'];
 
     for (const path of aliases) {
