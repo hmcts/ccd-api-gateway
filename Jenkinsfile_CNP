@@ -107,28 +107,8 @@ withPipeline("nodejs", product, component) {
         '''
     }
 
-    before('test') {
-      env.OAUTH_STATE_TEST_REDIS_CONTAINER = sh(
-        script: 'docker run --rm -d -p 127.0.0.1::6379 redis:6.0-alpine',
-        returnStdout: true
-      ).trim()
-      try {
-        def redisPort = sh(
-          script: '''docker port "$OAUTH_STATE_TEST_REDIS_CONTAINER" 6379/tcp | cut -d: -f2''',
-          returnStdout: true
-        ).trim()
-        if (!redisPort.isInteger()) {
-          error 'Could not find the published Redis test port'
-        }
-        env.OAUTH_STATE_TEST_REDIS_PORT = redisPort
-      } catch (err) {
-        sh script: 'docker stop "$OAUTH_STATE_TEST_REDIS_CONTAINER"', returnStatus: true
-        throw err
-      }
-    }
-
     afterAlways('test') {
-      sh script: 'docker stop "$OAUTH_STATE_TEST_REDIS_CONTAINER"', returnStatus: true
+
       publishHTML target: [
         allowMissing         : true,
         alwaysLinkToLastBuild: true,

@@ -3,12 +3,12 @@ const expect = chai.expect;
 const config = require('config');
 const { randomUUID } = require('node:crypto');
 const http = require('http');
-const Redis = require('ioredis');
 const nock = require('nock');
 const proxyquire = require('proxyquire');
 const request = require('supertest');
 const sinon = require('sinon');
 const { OAUTH_STATE_TTL_MS } = require('../../app/oauth2/oauth-state');
+const { connectRedis, createOAuthStateStore } = require('../../app/oauth2/oauth-state-store');
 
 const IDAM_URL = 'http://test-idam:1234';
 const ACCESS_TOKEN = 'endpoint-test-access-token';
@@ -31,24 +31,35 @@ async function startGateway(store) {
   return { app, server };
 }
 
+const stopGateway = server => new Promise(resolve => server.close(resolve));
+
 describe('OAuth and logout endpoint integration', () => {
   let server;
+  let otherServer;
   before(async () => {
     const entries = new Map();
-    ({ server } = await startGateway({
-      issue: async (member, client, ttl) => {
+    const commands = {
+      issueOAuthState: async (activeKey, rateKey, member, ttl) => {
         entries.set(member, Date.now() + ttl);
         return 0;
       },
-      consume: async member => {
+      consumeOAuthState: async (activeKey, member) => {
         const expires = entries.get(member);
         entries.delete(member);
-        return expires > Date.now();
+        return expires > Date.now() ? 1 : 0;
+      }
+    };
+    const startReplica = () => startGateway(createOAuthStateStore({
+      defineCommand(name) {
+        this[name] = commands[name];
       }
     }));
+    const [first, second] = await Promise.all([startReplica(), startReplica()]);
+    server = first.server;
+    otherServer = second.server;
   });
 
-  after(done => server.close(done));
+  after(() => Promise.all([server, otherServer].map(stopGateway)));
 
   afterEach(() => {
     if (!nock.isDone()) {
@@ -58,7 +69,7 @@ describe('OAuth and logout endpoint integration', () => {
     }
   });
 
-  it('should exchange an authorization code through GET /oauth2', async () => {
+  it('should exchange an authorization code on a different replica through GET /oauth2', async () => {
     nock(IDAM_URL)
       .post('/o/token')
       .query({
@@ -74,7 +85,7 @@ describe('OAuth and logout endpoint integration', () => {
       });
 
     const stateResponse = await request(server).get('/oauth2/state').expect(200);
-    const response = await request(server)
+    const response = await request(otherServer)
       .get('/oauth2')
       .set('Cookie', stateResponse.headers['set-cookie'].map(cookie => cookie.split(';')[0]))
       .query({
@@ -130,7 +141,7 @@ describe('OAuth and logout endpoint integration', () => {
     nock(IDAM_URL).post('/o/token').query(true)
       .delay(20).reply(200, { access_token: ACCESS_TOKEN, expires_in: 3600 });
 
-    const responses = await Promise.all([0, 1].map(() => request(server).get('/oauth2')
+    const responses = await Promise.all([server, otherServer].map(replica => request(replica).get('/oauth2')
       .set('Cookie', cookie)
       .query({ state: issued.body.state, code: AUTH_CODE, redirect_uri: REDIRECT_URI })));
 
@@ -224,13 +235,12 @@ describe('OAuth and logout endpoint integration', () => {
 });
 
 describe('OAuth state with shared Redis', function () {
-  const redisPort = Number(process.env.OAUTH_STATE_TEST_REDIS_PORT);
   const clients = [];
   const servers = [];
   let activeKey;
 
   before(function () {
-    if (!redisPort) this.skip();
+    if (!process.env.REDIS_HOST) this.skip();
   });
 
   beforeEach(async () => {
@@ -246,7 +256,7 @@ describe('OAuth state with shared Redis', function () {
     });
 
     for (let index = 0; index < 2; index += 1) {
-      const redis = new Redis({ port: redisPort, maxRetriesPerRequest: 0 });
+      const redis = connectRedis();
       clients.push(redis);
       const { app, server } = await startGateway(createOAuthStateStore(redis));
       app.set('trust proxy', 1);
@@ -256,7 +266,7 @@ describe('OAuth state with shared Redis', function () {
 
   afterEach(async () => {
     for (const client of clients.splice(0)) client.disconnect();
-    await Promise.all(servers.splice(0).map(server => new Promise(resolve => server.close(resolve))));
+    await Promise.all(servers.splice(0).map(stopGateway));
     const pendingMocks = nock.pendingMocks();
     nock.cleanAll();
     expect(pendingMocks).to.be.empty;

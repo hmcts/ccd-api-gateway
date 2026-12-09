@@ -71,4 +71,4 @@ function createOAuthStateStore(redis = connectRedis()) {
   };
 }
 
-module.exports = { createOAuthStateStore };
+module.exports = { connectRedis, createOAuthStateStore };

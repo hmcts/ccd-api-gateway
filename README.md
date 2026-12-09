@@ -115,9 +115,9 @@ HTTP with controlled IdAM and downstream services, covering OAuth, logout, healt
 yarn test:unit
 ```
 
-To include the shared-store integration scenarios, set `OAUTH_STATE_TEST_REDIS_PORT` to the localhost port of a Redis
-6.0 or later instance before running the tests. The scenarios use independent gateway instances and a unique Redis
-namespace for each test.
+The unit suite uses a Redis test double by default. Set `REDIS_HOST` and any needed connection settings when
+running the suite to include integration tests against a Redis 6.0 or later test instance. These tests use independent
+gateway instances and a unique Redis namespace for each test.
 
 ### Endpoint coverage
 
