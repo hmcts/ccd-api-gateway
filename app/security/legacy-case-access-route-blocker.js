@@ -9,7 +9,7 @@ const getRawPath = request => {
 const canonicalisePath = path => {
   try {
     return path.split('/').map(segment => decodeURIComponent(segment).split(';')[0]).join('/');
-  } catch (error) {
+  } catch {
     return null;
   }
 };
