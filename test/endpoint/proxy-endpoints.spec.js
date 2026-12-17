@@ -188,6 +188,56 @@ describe('Proxy endpoint integration', () => {
     });
   });
 
+  it('should block legacy per-case caseworker access management before authentication and proxying', async () => {
+    const route = '/data/caseworkers/target-user/jurisdiction/TEST/case-types/TestCase/cases/123/users';
+    const aliases = [
+      route,
+      route.replace('/caseworkers/', '/caseworker%73/'),
+      route.replace('/caseworkers/', '/caseworkers;v=1/'),
+      route.replace('/jurisdiction/', '/jurisdiction%73/'),
+      route.replace('/case-types/', '/case%2Dtypes/'),
+      route.replace('/cases/', '/case%73/'),
+      route.replace('/users', '/user%73'),
+      route.replace('/data/', '/data%2F'),
+      route.replace('/caseworkers/', '/caseworkers%2F')
+    ];
+    aliases.push(...aliases
+      .filter(path => path.startsWith('/data/'))
+      .map(path => path.replace('/data', '')));
+    const methods = ['get', 'post', 'delete'];
+
+    for (const path of aliases) {
+      for (const method of methods) {
+        await request(appUrl)[method](path).expect(404);
+      }
+    }
+
+    expect(downstreamRequests).to.be.empty;
+  });
+
+  it('should proxy ordinary authenticated case access through /data', async () => {
+    const userToken = 'Bearer endpoint-test-user-token-case-access';
+    const casePath = '/data/caseworkers/:uid/jurisdiction/TEST/case-types/TestCase/cases/123';
+    nockUserDetails(userToken);
+
+    const response = await request(appUrl)
+      .get(casePath)
+      .set('Authorization', userToken)
+      .expect(200);
+
+    expect(response.body).to.eql({
+      downstreamPath: '/caseworkers/endpoint-test-user/jurisdiction/TEST/case-types/TestCase/cases/123',
+      proxied: true
+    });
+    expect(downstreamRequests).to.have.length(1);
+    expect(downstreamRequests[0].headers).to.include({
+      authorization: userToken,
+      serviceauthorization: SERVICE_TOKEN,
+      'user-id': 'endpoint-test-user',
+      'user-roles': 'caseworker-test'
+    });
+  });
+
   it('should return an address lookup response through /addresses', async () => {
     const userToken = 'Bearer endpoint-test-user-token-addresses-success';
     const addresses = [{
