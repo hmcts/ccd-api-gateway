@@ -198,6 +198,9 @@ describe('Proxy endpoint integration', () => {
       route.replace('/case-types/', '/case%2Dtypes/'),
       route.replace('/cases/', '/case%73/'),
       route.replace('/users', '/user%73'),
+      route.replace('/caseworkers/', '/caseworkers//'),
+      route.replace('/jurisdiction/', '//jurisdiction/'),
+      route.replace('/cases/', '/cases//'),
       route.replace('/data/', '/data%2F'),
       route.replace('/caseworkers/', '/caseworkers%2F')
     ];

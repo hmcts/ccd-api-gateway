@@ -8,7 +8,10 @@ const getRawPath = request => {
 
 const canonicalisePath = path => {
   try {
-    return path.split('/').map(segment => decodeURIComponent(segment).split(';')[0]).join('/');
+    // The /data proxy strips its mount prefix and http-proxy joins the path
+    // using normalized separators. Match that downstream path so empty path
+    // segments cannot bypass the legacy route block.
+    return path.split('/').map(segment => decodeURIComponent(segment).split(';')[0]).join('/').replace(/\/{2,}/g, '/');
   } catch {
     return null;
   }
