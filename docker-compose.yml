@@ -2,6 +2,9 @@
 version: '3'
 
 services:
+  redis:
+    image: redis:6.0-alpine
+
   ccd-api-gateway:
     build:
       context: .
@@ -10,5 +13,9 @@ services:
         - https_proxy
         - no_proxy
     image: hmctsprod.azurecr.io/ccd/ccd-api-gateway
+    depends_on:
+      - redis
+    environment:
+      REDIS_HOST: redis
     ports:
       - 3453:3453
