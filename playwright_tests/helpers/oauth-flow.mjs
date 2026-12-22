@@ -43,6 +43,10 @@ async function completeBrowserAuthorization(page, state) {
   authorizeUrl.searchParams.set('state', state);
 
   await page.goto(authorizeUrl.href);
+  if (new URL(page.url()).pathname === '/sign-in-or-create') {
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  }
+
   const loginPage = new IdamPage(page);
   await loginPage.usernameInput.fill(process.env.CCD_CASEWORKER_AUTOTEST_EMAIL);
   if (!await loginPage.passwordInput.isVisible()) {
