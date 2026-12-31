@@ -74,7 +74,15 @@ $ yarn suppress-cve
 
 ### Running
 
-Simply run:
+Start a local Redis instance on port 6379 before running the gateway directly.
+OAuth state is shared by the gateway replicas. Set `REDIS_HOST`, `REDIS_PORT`, `REDIS_SSL_ENABLED` and, when required,
+`REDIS_PASSWORD` for an external Redis service. All replicas of a deployment must use the same
+`OAUTH_STATE_REDIS_NAMESPACE`. The Helm chart sets it from the release name and namespace.
+
+`/oauth2/state` allows 60 starts per client IP per minute and up to 10,000 pending logins per deployment by default.
+The respective settings are `OAUTH_STATE_REQUESTS_PER_MINUTE` and `OAUTH_STATE_MAX_PENDING`.
+Set `OAUTH_STATE_TRUSTED_PROXY_HOPS` to match the ingress path when the gateway is reachable only through proxies
+that supply the client address. Direct deployments default to the socket address.
 
 ```
 yarn start
@@ -106,6 +114,10 @@ HTTP with controlled IdAM and downstream services, covering OAuth, logout, healt
 ```bash
 yarn test:unit
 ```
+
+The unit suite uses a Redis test double by default. Set `REDIS_HOST` and any needed connection settings when
+running the suite to include integration tests against a Redis 6.0 or later test instance. These tests use independent
+gateway instances and a unique Redis namespace for each test.
 
 ### Endpoint coverage
 
